@@ -40,3 +40,18 @@ test('realtime transparency separates source readings, unknown posting time, ERP
  api.realtime({today_date:'2026-10-28',demand_hourly:[],generation_hourly:[],imports:[]},null);
  assert.match(updated.textContent,/ERP reading: unavailable/);assert.doesNotMatch(updated.textContent,/Invalid Date/);
 });
+
+test('feed freshness uses the latest numeric reading on each source date',()=>{
+ const {api}=status('#realtime');
+ const snapshot={
+  today_date:'2026-11-30',source_dates:{demand:'2026-11-29',generation:'2026-11-30',imports:'2026-11-30'},
+  demand_hourly:[{time:'23:00',demand_mw:0}],
+  generation_hourly:[{time:'01:00',total_mw:12500},{time:'02:00',total_mw:null}],
+  imports:[{name:'Adani',hourly:[{time:'00:00',mw:0}]},{name:'Nepal',hourly:[{time:'01:00',mw:40}]}],
+ };
+ const feeds=api.realtimeFeeds(snapshot,Date.parse('2026-11-29T21:00:00Z'));
+ assert.deepEqual(Array.from(feeds,feed=>[feed.reading,feed.delayed]),[
+  ['29 Nov 2026 23:00',true],['01:00',false],['00:00',true],
+ ]);
+ assert.equal(api.realtimeFeeds({...snapshot,imports:[]})[2].reading,null);
+});

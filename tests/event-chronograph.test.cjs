@@ -188,3 +188,16 @@ test('Operations curves, event lanes, pulse, and clock dial shade the report ope
  assert.match(next,/A178,178 0 1 1/);
  assert.doesNotMatch(next,/2026-11-02/);
 });
+
+test('timeline and dial distinguish trips from scheduled shutdowns',()=>{
+ const {api}=viewer();
+ const html=api.render([
+  {outage_time:'01:00',restoration_time:'02:00',description:'230 kV line tripped'},
+  {outage_time:'03:00',description:'132 kV line tripped'},
+  {outage_time:'04:00',restoration_time:'05:00',description:'Scheduled shutdown due to prior trip'},
+ ],[]);
+ assert.match(html,/event-period-marker" data-event-category="trip" data-event-index="0"/);
+ assert.match(html,/event-single-marker" data-event-category="trip" data-event-index="1"/);
+ assert.match(html,/event-dial-event" data-event-category="trip" data-event-index="0"/);
+ assert.match(html,/event-period-marker" data-event-category="scheduled" data-event-index="2"/);
+});
