@@ -13,8 +13,10 @@
     assets:'Plants & substations',
     operations:'Operations',
     development:'Grid development',
+    coverage:'Data coverage',
   };
-  let activeSection=root.location?.search&&new URLSearchParams(root.location.search).get('trends')==='operations'?'operations':'generation';
+  const linkedSection=root.location?.search?new URLSearchParams(root.location.search).get('trends'):null;
+  let activeSection=['operations','coverage'].includes(linkedSection)?linkedSection:'generation';
   let chartSerial=0,costTrendline=false;
   const hoverCharts=new Map(),boundTooltipNodes=new WeakSet(),boundControls=new WeakSet();
   const hiddenLayers=new Map(),knownLayers=new Map();
@@ -210,7 +212,7 @@
     hoverCharts.set(id,{key,rows,series,allSeries,unit,stacked,W,H,L,R,T,B,tooltipSeries:options.tooltipSeries||(fitted?[...series,fitted]:null),syncGroup:options.syncGroup});
     return `<div class="trends-chart" data-trend-chart="${id}" data-trend-key="${escape(key)}"><svg tabindex="0" aria-describedby="${id}-tip" data-trend-svg="${id}" class="chart trends-plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escape(title)} (${unit}). Missing dates are gaps. Hover or focus the chart for reported values.">${body}<line class="trends-cursor" data-trend-cursor x1="0" x2="0" y1="${T}" y2="${H-B}" hidden/></svg><div class="trends-tooltip" id="${id}-tip" role="tooltip" hidden></div><p class="chart-touch-help">Tap the chart, then drag sideways to explore values. Tap outside to close.</p><div class="trends-legend"${options.hideLegend?' hidden':''}>${options.selectAll?`<label><input type="checkbox" data-trend-all="${escape(key)}" ${allSeries.every(s=>!hidden.has(stableId(s.name)))?'checked':''}>Select / unselect all</label>`:''}${legend}</div>${fitted?`<p class="bpdb-fit-note">Dashed: ${escape(fitted.name)} · least-squares fit over ${fitted.count} reported days; not a forecast.</p>`:''}</div>`;
   }
-  const panel = (title,note,body,controls='') => `<section class="panel full"><div class="panel-head"><div><h2>${title}</h2><p>${note}</p></div>${controls}</div>${body}</section>`;
+  const panel = (title,note,body,controls='') => `<section class="panel full"><div class="panel-head"><div><h2>${title}</h2>${note?`<p>${note}</p>`:''}</div>${controls}</div>${body}</section>`;
   function weeklyComparisonRows(rows) {
     const keys=['generation_mwh','demand_mwh','temperature_c'],result=[];
     for(let i=0;i<rows.length;i+=7){
@@ -253,6 +255,40 @@
   }
   function waterLevelRows(end,count) {
     return windowDays({end_date:end,days:bundle?.days||[]},count);
+  }
+  function coveragePanel(rows) {
+    const months=new Map();
+    for(const row of rows){
+      const month=row.date.slice(0,7);
+      if(!months.has(month))months.set(month,[]);
+      months.get(month).push(row);
+    }
+    const monthLabel=new Intl.DateTimeFormat('en-GB',{month:'short',year:'2-digit',timeZone:'UTC'});
+    const metrics=[
+      ['Daily workbook',row=>row.report_id!=null],
+      ['Generated energy',row=>finite(row.generation_mwh)],
+      ['En-Curve demand requirement',row=>row.demand_basis==='En-Curve published requirement'&&finite(row.demand_mwh)],
+      ['Peak load shedding',row=>finite(row.shed_peak_mw)],
+      ['Imported energy',row=>finite(row.imports_mwh)],
+      ['24 hourly demand readings',row=>row.hourly_demand_mw?.length===24&&row.hourly_demand_mw.every(finite)],
+      ['Forecast error at observed peak',row=>finite(row.forecast_error_mw)],
+    ];
+    const header=[...months.keys()].map(month=>`<th scope="col">${monthLabel.format(new Date(month+'-01T00:00:00Z'))}</th>`).join('');
+    const body=metrics.map(([label,available])=>{
+      const cells=[...months.values()].map(days=>{
+        const reported=days.filter(available).length;
+        return `<td><span class="coverage-count"${reported<days.length?' data-incomplete':''}><span aria-hidden="true" style="--coverage:${reported/days.length*100}%"></span><b>${reported} / ${days.length}</b></span></td>`;
+      }).join('');
+      return `<tr><th scope="row">${label}</th>${cells}<td><strong>${rows.filter(available).length} / ${rows.length}</strong></td></tr>`;
+    }).join('');
+    const flagged=rows.filter(row=>row.quality_notes?.length).reverse();
+    const notes=flagged.length?`<details class="trends-quality-notes"><summary>Workbook quality notes (${flagged.length} dates)</summary><ul>${flagged.map(row=>`<li><strong>${dateLabel(row.date)}</strong> · ${row.quality_notes.map(escape).join(' ')}${/^https:\/\//i.test(row.source_url)?` <a href="${escape(row.source_url)}" target="_blank" rel="noopener">Source workbook</a>`:''}</li>`).join('')}</ul></details>`:
+      '<p class="note" data-keep-visible>The archive records no workbook quality notes for this range.</p>';
+    return panel('Daily workbook coverage','',
+      `<div class="table-wrap trends-coverage-scroll" tabindex="0" role="region" aria-label="Daily workbook coverage table">
+        <table class="trends-coverage-table"><caption class="visually-hidden">Available days out of selected calendar days</caption>
+        <thead><tr><th scope="col">Measure</th>${header}<th scope="col">Total</th></tr></thead><tbody>${body}</tbody></table>
+      </div><p class="note" data-keep-visible>Reported zeros count as available. The hourly row requires all 24 clock-hour readings. When the En-Curve demand requirement is unavailable, Trends can use P1 generation plus reported energy not served.</p>${notes}`);
   }
   function monthlyOperations(history) {
     const yearControl=history?'':'<div class="availability-controls"><label>Year <select data-availability-year></select></label></div>';
@@ -333,13 +369,14 @@
     load+=panel('Reported load shedding','National: P4 daily maximum · Regions: P1 evening snapshots · MW',plot(rows,shedSeries,'Reported load shedding','MW',false,{selectAll:true})+'<p class="note">Regional evening snapshots and the national daily maximum cover different times. Missing regional readings remain gaps.</p>');
     load+=root.BEGDDemandTrends?.sheddingPanel(rows,regionNames)||'';
     load+=panel('Unserved energy as a share of requirement','Reported P1 energy not served ÷ total daily energy requirement · % · distinct from maximum MW load shedding',plot(rows,[{name:'Unserved energy share',color:'#e15759',value:r=>ratio(r.unserved_mwh,r.demand_mwh)}],'Unserved energy share','%'));
-    let fuel=panel('Fuel mix',`Daily energy shares · hidden layers retain their original share of total generation · ${completeMix} / ${period} days with all fuel values reported`,plot(rows,fuelSeries,'Fuel mix','%',true));
+    let fuel=panel('Fuel mix',`Daily energy shares · hidden layers retain their original share of total generation · ${completeMix} / ${count} days with all fuel values reported`,plot(rows,fuelSeries,'Fuel mix','%',true));
     fuel+=root.BEGDCosts?.trendPanel(rows,plot,{trendline:costTrendline,averageDays:count})||'';
     let imports=panel('Imports over time',`${importUnit==='MW'?powerNote:'Daily energy · GWh'}`,plot(rows,[energy('imports_mwh','Total imports','#8a9e3a',true,importUnit),...routeSeries],'Imports',importUnit),unitControls('imports'));
     imports+=panel('Import dependence & renewable share','Share of daily total generation · renewable = hydro + solar + wind · imports already included in total generation',plot(rows,[{name:'Import share',color:'#b07aa1',value:r=>ratio(r.imports_mwh,r.generation_mwh)},{name:'Renewable share',color:'#59a14f',value:r=>['Hydro','Solar','Wind'].every(k=>finite(r.fuels?.[k]))?ratio(r.fuels.Hydro+r.fuels.Solar+r.fuels.Wind,r.generation_mwh):null}],'Import dependence and renewable share','%'));
     return html+sectionViews({generation,load,fuel,imports,
       assets:'<div id="entity-histories"></div>',
       operations:(period===365?monthlyOperations(false):'')+'<div id="operational-event-explorer"></div>',
+      coverage:coveragePanel(rows),
     });
   }
   function tooltipRows(record,index) {

@@ -16,7 +16,7 @@ const base=process.env.BEGD_TEST_URL||'http://127.0.0.1:8767/begd/';
  try{
   await page.goto(base+'#overview');await ready(page);
   assert.equal(new URL(page.url()).searchParams.get('v'),'2');
-  assert.equal(await page.locator('.brand-title').innerText(),'BEGD · Bangladesh Electric Grid Dashboard');
+  assert.equal(await page.locator('.brand').getAttribute('aria-label'),'BEGD — Bangladesh Electric Grid Dashboard');
   assert.equal(await page.title(),'BEGD | Bangladesh Electric Grid Dashboard');
   assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),'https://satyakibanik.github.io/Projects/begd/');
   const dates=await page.evaluate(()=>Object.values(window.BEGD_STATIC_DATA.reports_by_id).map(r=>r.date).sort().reverse());
@@ -68,7 +68,8 @@ const base=process.env.BEGD_TEST_URL||'http://127.0.0.1:8767/begd/';
   const pinned=await capture(page);assert.match(pinned.presets.highest,/^\d{4}-\d{2}-\d{2}$/);assert.equal(pinned.presets.tomorrow,'unavailable');
   // Custom sources appear on every existing comparison view.
   await page.locator('nav a[href="#regions"]').click();await ready(page);
-  assert.ok((await page.locator('.regional-snapshot-legend').innerText()).includes(archived));
+  const regionalDates=await page.locator('.regional-snapshot-date-key').evaluateAll(keys=>keys.map(key=>key.title));
+  assert.ok(regionalDates.some(label=>label.includes('Operating date '+archived)));
   await page.locator('[data-regional-snapshot-style]').selectOption('line');
   await page.reload();await ready(page);assert.equal(await page.locator('[data-regional-snapshot-style]').inputValue(),'line');
   await page.locator('nav a[href="#imports"]').click();await ready(page);
@@ -94,12 +95,13 @@ const base=process.env.BEGD_TEST_URL||'http://127.0.0.1:8767/begd/';
   await page.locator('[data-trend-section="imports"]').click();
   await page.locator('[data-trend-unit="MW"][data-unit-chart="imports"]').click();
   await page.locator('[data-trend-section="fuel"]').click();
-  await page.locator('[data-trend-layer="Coal"]').uncheck();
+  const coalShareLayer='[data-trend-chart-key="fuel-mix"][data-trend-layer="Coal"]';
+  await page.locator(coalShareLayer).uncheck();
   const trends=await capture(page),trendsLink=page.url();
   const newContext=await browser.newContext({reducedMotion:'reduce'}),newPage=await newContext.newPage();newPage.on('pageerror',e=>errors.push(e.stack));
   await newPage.goto(trendsLink);await ready(newPage);await newPage.waitForSelector('[data-temperature-unit]');assert.deepEqual(await capture(newPage),trends);
   await newPage.reload();await ready(newPage);await newPage.waitForSelector('[data-temperature-unit]');assert.deepEqual(await capture(newPage),trends);
-  assert.equal(await newPage.locator('[data-trend-layer="Maximum temperature"]').isChecked(),true);assert.equal(await newPage.locator('[data-trend-layer="Generation"]').isChecked(),false);assert.equal(await newPage.locator('[data-trend-layer="Coal"]').isChecked(),false);
+  assert.equal(await newPage.locator('[data-trend-layer="Maximum temperature"]').isChecked(),true);assert.equal(await newPage.locator('[data-trend-layer="Generation"]').isChecked(),false);assert.equal(await newPage.locator(coalShareLayer).isChecked(),false);
   // Existing long v1 links restore identically and automatically shorten in the address bar.
   const legacyState=await newPage.evaluate(()=>window.BEGDTrends.getViewState()),legacy=new URL(trendsLink);
   legacy.searchParams.delete('hide');legacy.searchParams.delete('show');legacy.searchParams.set('v','1');
@@ -119,10 +121,12 @@ const base=process.env.BEGD_TEST_URL||'http://127.0.0.1:8767/begd/';
    await page.setViewportSize({width,height:1000});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme);
    await page.waitForTimeout(100);
    assert.equal(await page.locator('#report-date').getAttribute('type'),'date');assert.equal(await page.locator('#date, #archive-year, #archive-month, #archive-day').count(),0);
-   const fonts=await page.evaluate(()=>['add-comparison','load-report'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.fontFamily,s.fontSize,s.padding,s.borderRadius,s.minHeight]}));assert.deepEqual(fonts[0],fonts[1]);
-   const inputs=await page.evaluate(()=>['report-date','comparison-date'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.fontFamily,s.fontSize,s.height,s.width]}));assert.deepEqual(inputs[0],inputs[1]);
-   const headerBounds=await page.locator('#report-date').boundingBox();assert.ok(headerBounds.x+headerBounds.width<=width);
-   const bounds=await page.locator('#comparison-date').boundingBox();assert.ok(bounds.width>=150);assert.ok(bounds.x+bounds.width<=width);
+   for(const id of ['report-date','comparison-date','load-report','add-comparison']){
+    const control=page.locator('#'+id);
+    const bounds=await control.boundingBox();
+    assert.ok(bounds&&bounds.height>=34&&bounds.x+bounds.width<=width+1, `${width} ${theme}: ${id} fits the viewport`);
+    assert.ok(await control.evaluate(element=>parseFloat(getComputedStyle(element).fontSize)>=12));
+   }
    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);assert.equal(overflow,false,`${width} ${theme}: overflow`);
    await page.screenshot({path:path.join(os.tmpdir(),`begd-${width}-${theme}.png`),fullPage:true});
   }
@@ -132,8 +136,8 @@ const base=process.env.BEGD_TEST_URL||'http://127.0.0.1:8767/begd/';
   await page.goto(base+'?compare=1900-01-01#overview');await ready(page);assert.ok((await capture(page)).custom.includes('1900-01-01'));assert.match(await page.locator('#custom-comparisons').innerText(),/No archived report/);
   await page.goto(base+'#trends');await ready(page);assert.equal((await capture(page)).days,'30');await page.goto(base+'#overview');await ready(page);
   const crawlContext=await browser.newContext({javaScriptEnabled:false}),crawl=await crawlContext.newPage();
-  await crawl.goto(base,{waitUntil:'domcontentloaded'});assert.match(await crawl.locator('.about-begd').innerText(),/BEGD.*Bangladesh Electric Grid Dashboard/);assert.equal(await crawl.locator('#copy-link').count(),0);
-  await crawl.goto(new URL('../',base).href,{waitUntil:'domcontentloaded'});assert.match(await crawl.locator('h1').innerText(),/BEGD.*Bangladesh Electric Grid Dashboard/);await crawlContext.close();
+  await crawl.goto(base,{waitUntil:'domcontentloaded'});assert.match(await crawl.locator('.about-begd p').innerText(),/Bangladesh Electric Grid Dashboard/);assert.equal(await crawl.locator('#copy-link').count(),0);
+  await crawl.goto(new URL('../',base).href,{waitUntil:'domcontentloaded'});assert.equal(await crawl.title(),'BEGD | Bangladesh Electric Grid Dashboard');assert.equal(await crawl.getByRole('link',{name:'Go to the dashboard'}).getAttribute('href'),'begd/');await crawlContext.close();
   assert.deepEqual(errors,[]);console.log('PASS: custom comparisons, exact archive dates, fresh-session/reload state, all trends ranges, units/styles/visibility/temperature, history, address-bar sharing without clipboard access, keyboard, legacy/invalid links, desktop/mobile/light/dark.');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});

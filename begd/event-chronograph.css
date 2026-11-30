@@ -229,3 +229,10 @@
 .event-pulse-filter>span{font:12px/1.5 var(--body);color:var(--muted)}
 .event-chronograph-panel .event-density-time-label{font-size:10px}
 .event-chronograph-panel .event-density-section-label{font-size:10px}
+
+/* Trip event marks use red while restoration markers retain their own color. */
+.event-chronograph-panel { --event-trip: #b42332; }
+[data-theme=dark] .event-chronograph-panel { --event-trip: #ff858e; }
+.event-log-scroll tr[data-event-category="trip"] td { color: var(--event-trip); }
+[data-event-category="trip"] :is(.event-duration, .event-dial-span, .event-continuation, .event-marker-stem) { stroke: var(--event-trip); }
+[data-event-category="trip"] .event-outage-point { fill: var(--event-trip); }
