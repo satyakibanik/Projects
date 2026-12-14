@@ -166,10 +166,10 @@ def collect(cache_dir, now=None, fetcher=fetch, published_url=None):
     cache_dir = pathlib.Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_file = cache_dir / 'catalog.json'
-    seed = json.loads((ROOT / 'begd/news-data.json').read_text())
+    seed = json.loads((ROOT / 'begd/news-data.json').read_text(encoding='utf-8'))
     previous = seed
     try:
-        candidate = json.loads(cache_file.read_text())
+        candidate = json.loads(cache_file.read_text(encoding='utf-8'))
         if valid_catalog(candidate): previous = candidate
         else: raise ValueError('Invalid cached catalog')
     except (OSError, ValueError, TypeError):
@@ -207,6 +207,8 @@ def collect(cache_dir, now=None, fetcher=fetch, published_url=None):
     else:
         output['articles'], output['event_labels'] = retained['articles'], retained['event_labels']
     temporary = cache_file.with_suffix('.tmp')
-    temporary.write_text(json.dumps(output, ensure_ascii=False, allow_nan=False))
+    temporary.write_text(
+        json.dumps(output, ensure_ascii=False, allow_nan=False), encoding='utf-8'
+    )
     temporary.replace(cache_file)
     return output

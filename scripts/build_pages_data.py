@@ -9,6 +9,7 @@ import pathlib
 import re
 import shutil
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -93,19 +94,51 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
 
 
 def available_reports():
-    first_page, total_pages = server.fetch_listing_page(1)
+    started = time.monotonic()
+
+    def fetch_page(page, page_count="?"):
+        page_started = time.monotonic()
+        print(f"ERP archive: fetching page {page}/{page_count}", flush=True)
+        rows, total = server.fetch_listing_page(page)
+        print(
+            f"ERP archive: page {page} returned {len(rows)} rows "
+            f"in {time.monotonic() - page_started:.1f}s",
+            flush=True,
+        )
+        return rows, total
+
+    first_page, total_pages = fetch_page(1)
     if not first_page:
         raise RuntimeError("The ERP archive returned no report rows")
     page_count = server.supported_page_limit(first_page, total_pages)
     records = list(first_page)
-    for page in range(2, page_count + 1):
-        rows, _ = server.fetch_listing_page(page)
-        records.extend(rows)
+    print(f"ERP archive: loaded page 1/{page_count} ({len(first_page)} rows)", flush=True)
+    if page_count > 1:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {
+                pool.submit(fetch_page, page, page_count): page
+                for page in range(2, page_count + 1)
+            }
+            for completed, future in enumerate(as_completed(futures), start=2):
+                page = futures[future]
+                rows, _ = future.result()
+                records.extend(rows)
+                if completed % 10 == 0 or completed == page_count:
+                    print(
+                        f"ERP archive: loaded {completed}/{page_count} pages "
+                        f"({len(records)} rows, {time.monotonic() - started:.1f}s)",
+                        flush=True,
+                    )
     unique = {row["id"]: row for row in records}
     minimum = dt.date.fromisoformat(server.MIN_SUPPORTED_PUBLISHED_DATE)
     selected = [row for row in unique.values()
                 if dt.date.fromisoformat(row["published_date"]) >= minimum]
-    return sorted(selected, key=lambda row: (row["published_date"], int(row["id"])), reverse=True)
+    selected.sort(key=lambda row: (row["published_date"], int(row["id"])), reverse=True)
+    print(
+        f"ERP archive: selected {len(selected)} reports in {time.monotonic() - started:.1f}s",
+        flush=True,
+    )
+    return selected
 
 
 def parse_listing_item(item):
@@ -172,6 +205,8 @@ def write_data_bundle(output_dir):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         futures = {pool.submit(load_or_parse, item): item for item in records}
+        completed = 0
+        started = time.monotonic()
         for future in as_completed(futures):
             item = futures[future]
             try:
@@ -181,6 +216,13 @@ def write_data_bundle(output_dir):
                     reports_by_id[report["report_id"]] = report
             except Exception as error:
                 failures.append(f"{item['published_date']} report {item['id']}: {type(error).__name__}: {error}")
+            completed += 1
+            if completed % 25 == 0 or completed == len(futures):
+                print(
+                    f"ERP reports: processed {completed}/{len(futures)} "
+                    f"({time.monotonic() - started:.1f}s)",
+                    flush=True,
+                )
 
     # A successful deployment must not silently retreat to an older date when
     # fresh workbooks fail parsing (including a trends-only fallback).
