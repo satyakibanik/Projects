@@ -19,6 +19,39 @@ def valid_mw(value):
     return type(value) in (float, int) and math.isfinite(value) and value >= 0
 
 
+def save_demand_snapshot(current, cache):
+    """Keep the latest usable same-day snapshot independently of model fitting."""
+    from daily_forecast import HOURS, atomic_json
+    captured = timestamp(current.get('fetched_at'))
+    day = current.get('today_date')
+    path = cache / 'demand-captures' / f'{day}.json'
+    if (not captured or captured.date().isoformat() != day
+            or current.get('source_dates', {}).get('demand') != day):
+        return path
+    rows = {row['time']: row['demand_mw'] for row in current.get('demand_hourly', [])
+            if row.get('time') in HOURS and valid_mw(row.get('demand_mw'))
+            and timestamp(f"{day}T{row['time']}+06:00") <= captured}
+    if len(rows) >= 3:
+        existing = read_demand_snapshot(path)
+        previous = timestamp(existing.get('fetched_at'))
+        if previous is None or captured > previous:
+            atomic_json(path, dict(today_date=day, fetched_at=current['fetched_at'],
+                                   source_dates={'demand': day},
+                                   demand_hourly=[dict(time=hour, demand_mw=mw)
+                                                  for hour, mw in sorted(rows.items())]))
+            print(f'Demand capture {day}: saved {len(rows)} hourly ERP readings', flush=True)
+    return path
+
+
+def read_demand_snapshot(path):
+    import json
+    try:
+        snapshot = json.loads(path.read_text(encoding='utf-8'))
+        return snapshot if isinstance(snapshot, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def weekday_features(day, hour):
     weekday = dt.date.fromisoformat(day).weekday()
     evening = hour >= '17:00'
@@ -55,8 +88,6 @@ def apply_adjustments(forecast, current, records, archive):
     if features is not None:
         forecast['captured_demand_inputs'] = dict(values=features, fetched_at=current['fetched_at'])
     for target in ('demand', 'generation'):
-        if target == 'demand' and features is None:
-            continue
         x, y, days = [], [], set()
         for date, earlier in archive.items():
             origin = timestamp(earlier.get('issued_at'))
@@ -78,6 +109,15 @@ def apply_adjustments(forecast, current, records, archive):
                 x.append(values if target == 'demand' else weekday_features(date,hour))
                 y.append(actual[hour]-row[target+'_mw'])
                 days.add(date)
+        if target == 'demand':
+            forecast['demand_adjustment_status'] = dict(
+                qualifying_days=len(days), required_days=MIN_TRAINING_DAYS,
+                input_captured=features is not None)
+            print(f"Demand adjustment {day}: {len(days)}/{MIN_TRAINING_DAYS} qualifying days; "
+                  f"issue-time capture {'available' if features is not None else 'unavailable'}",
+                  flush=True)
+            if features is None:
+                continue
         if len(days) < MIN_TRAINING_DAYS:
             continue
         import numpy as np

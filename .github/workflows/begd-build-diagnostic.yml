@@ -52,7 +52,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Restore frozen daily forecasts and their input cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .cache/daily-forecasts
           key: begd-erp-independent-top3-v3-${{ github.run_id }}-${{ github.run_attempt }}
@@ -93,6 +93,13 @@ jobs:
           python scripts/verify_bpdb_tls.py --output /tmp/begd-bpdb-ca-bundle.pem
           echo "BEGD_BPDB_CA_BUNDLE=/tmp/begd-bpdb-ca-bundle.pem" >> "$GITHUB_ENV"
       - name: Build static site, ERP snapshot and frozen daily forecasts
+        id: build
         env:
           BEGD_PUBLISHED_FORECAST_BASE_URL: https://satyakibanik.github.io/Projects/begd/daily-forecasts
         run: python scripts/build_pages_data.py
+      - name: Save forecast inputs and demand captures after the build
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/daily-forecasts
+          key: begd-erp-independent-top3-v3-${{ github.run_id }}-${{ github.run_attempt }}

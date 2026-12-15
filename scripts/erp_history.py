@@ -167,7 +167,16 @@ def align_records(records, demand, generation):
 def load_erp_history(records, start, end, cache):
     demand = load_range('demand', start, end, cache)
     generation = load_range('generation', start, end, cache)
-    aligned, rejected = align_records(records, demand, generation)
+    # ERP supplies the labels and lag profiles. A missing workbook only removes
+    # its auxiliary features. Never substitute workbook readings for ERP labels.
+    workbook_days = {record['operating_date'] for record in records}
+    erp_only = sorted(day for day in demand['days'].keys() & generation['days'].keys()
+                      if start <= day <= end and day not in workbook_days)
+    additional = [dict(operating_date=day, published_date=shift(day, -1),
+                       report_id=None, source_url=None, temperature_c=None,
+                       energy_mwh=None, availability={}, availability_forecast_date=None)
+                  for day in erp_only]
+    aligned, rejected = align_records([*records, *additional], demand, generation)
     return aligned, dict(demand=demand, generation=generation, rejected=rejected)
 
 

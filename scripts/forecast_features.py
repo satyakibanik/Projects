@@ -5,6 +5,7 @@ No realtime observations or target-day PGCB scenarios enter these features.
 import datetime as dt
 import numpy as np
 LAGS=(2,3,7,14,21,28)
+STRICT_LAGS=(2,3,4,5,6,7,9,14,21,28)
 TARGETS=('demand','generation')
 def shift(day, n):
     return (dt.date.fromisoformat(day)-dt.timedelta(days=n)).isoformat()
@@ -50,8 +51,12 @@ class Dataset:
             self.by_day[day]=rec
         self.strict_cache={};self.daily_cache={}
     def eligible(self,day):
-        cutoff=shift(day,1)
-        return all(shift(day,l) in self.days and self.days[shift(day,l)]['published_date']<=cutoff for l in (2,3,4,5,6,7,9,14,21,28))
+        return not self.missing_lags(day)
+
+    def missing_lags(self, day):
+        cutoff = shift(day, 1)
+        return [date for date in (shift(day, lag) for lag in STRICT_LAGS)
+                if date not in self.days or self.days[date]['published_date'] > cutoff]
 
     def training_days(self,origin,window=100):
         return [day for day in sorted(self.days) if day<origin and self.days[day]['published_date']<=shift(origin,1)
@@ -74,7 +79,7 @@ class Dataset:
         d=dt.date.fromisoformat(day)
         rows=[]
         for hour in range(24):
-            history=[self.days[shift(day,l)][t][hour] for t in (target,other) for l in (2,3,4,5,6,7,9,14,21,28)]
+            history=[self.days[shift(day,l)][t][hour] for t in (target,other) for l in STRICT_LAGS]
             history+=[self.days[shift(day,l)][target][(hour+offset)%24] for l in (2,7) for offset in (-2,-1,1,2)]
             history+=list(self.days[shift(day,2)][target])
             history+=[np.mean([self.days[shift(day,l)][target][hour] for l in (2,3,4)]),

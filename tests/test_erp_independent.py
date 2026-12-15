@@ -37,6 +37,18 @@ class ERPTests(unittest.TestCase):
         generation['days'][day].pop()
         self.assertEqual(erp.align_records(records,demand,generation)[0],[])
 
+    def test_missing_workbook_keeps_complete_paired_erp_lag(self):
+        day = '2026-12-13'
+        demand = {'days': {day: [dict(time=hour, demand_mw=100) for hour in erp.HOURS]}}
+        generation = {'days': {day: [dict(time=hour, generation_mw=200) for hour in erp.HOURS]}}
+        with patch.object(erp, 'load_range', side_effect=[demand, generation]):
+            records, provenance = erp.load_erp_history([], day, day, Path('.'))
+        self.assertEqual(provenance['rejected'], [])
+        self.assertEqual(records[0]['published_date'], '2026-12-14')
+        self.assertIsNone(records[0]['report_id'])
+        self.assertIsNone(records[0]['temperature_c'])
+        self.assertEqual(records[0]['actual'][0]['generation'], 200)
+
     def test_duplicate_conflicts_rejected_and_zero_is_a_valid_label(self):
         rows=[dict(time=t,demand_mw=0) for t in daily.HOURS]
         self.assertTrue(erp.complete(rows,'demand'))

@@ -779,15 +779,18 @@ function realTime(){
  const yesterdayForecast=todayForecast.length&&previousForecast?.adjusted===true?previousForecast.rows:[];
  const hasHistory=yesterdayForecast.length||yesterdayRows.length||previousGeneration.length||previousRoutes.some(route=>route.hourly?.length)||history.forecast?.hourly?.length||history.pgcb_forecast?.hourly?.length;
  const yesterdayControl=`<div class="realtime-comparison-controls"><label><input type="checkbox" id="realtime-yesterday"${realtimeYesterday?' checked':''}${hasHistory?'':' disabled'}> Yesterday’s data</label><span class="note" id="realtime-yesterday-status">${esc(shortDate(yesterday))} · ${hasHistory?'all realtime plots · shown before today':'ERP readings unavailable'}</span></div>`;
- const intraday=latest.demand===todayDate?intradayDemandForecast(rows,forecastToday?.rows||[]):[];
+ const fallback=currentDayData.intraday_demand_baseline;
+ const useFallback=!forecastToday?.rows.length&&fallback?.date===todayDate;
+ const intradayBase=useFallback?fallback.rows:forecastToday?.rows||[];
+ const intraday=latest.demand===todayDate?intradayDemandForecast(rows,intradayBase):[];
  const demandRows=realtimeDispatchRows(rows,[...todayForecast,...intraday]),previousDemandRows=realtimeDispatchRows(yesterdayRows,yesterdayForecast);
  const demandSeries=[{key:'demand_mw',name:'Demand · substation side',color:'#b46c13',marker:'circle'},{key:'supply_mw',name:'Supply · substation side',color:'#71818c',marker:'plus'}];
  if(todayForecast.length||realtimeYesterday&&yesterdayForecast.length)demandSeries.push({key:'demand_forecast_mw',name:'BEGD demand forecast · substation side',color:'#805ca8',dashArray:'6 4',noMarkers:true,defaultVisible:!intraday.length&&forecastToday?.adjusted===true});
- if(intraday.length)demandSeries.push({key:'intraday_demand_mw',name:'BEGD intraday demand estimate',color:'#805ca8',dashArray:'6 4',marker:'circle'});
+ if(intraday.length)demandSeries.push({key:'intraday_demand_mw',name:useFallback?'BEGD intraday demand estimate · ERP baseline':'BEGD intraday demand estimate',color:'#805ca8',dashArray:'6 4',marker:'circle'});
  const dispatchOptions={syncGroup:'realtime-dispatch',sparseRows:true};
  const combinedPanel=panel('Demand and Supply at the Substation side',`Demand / supply ERP page · ${dateFor('demand')} · ${rows.length} readings · substation side`,
   '<div class="realtime-dispatch-plots">'+realtimePlot(demandRows,demandSeries,previousDemandRows,{...dispatchOptions,key:'realtime-demand-supply'})+
-  (intraday.length?'<p class="note">The intraday estimate shifts the remaining day-ahead curve by the median error at the three latest matched ERP hours. The Forecast tab keeps the issued forecast for scoring.</p>':'')+
+  (intraday.length?(useFallback?'<p class="note">The day-ahead model is unavailable. The intraday estimate shifts the ERP demand profile from two days earlier by today’s median error at the three latest matched hours.</p>':'<p class="note">The intraday estimate shifts the remaining day-ahead curve by the median error at the three latest matched ERP hours. The Forecast tab keeps the issued forecast for scoring.</p>'):'')+
   '<h3>Reported load shedding</h3>'+realtimePlot(demandRows,[{key:'shed_mw',name:'Load shedding · substation side',color:'#b95442'}],previousDemandRows,{...dispatchOptions,height:160,key:'realtime-shedding'})+
   '<p class="note">Substation-side load shedding = demand − supply at the same timestamp. Yesterday’s comparison uses the previous calendar day of the snapshot in Bangladesh time.</p>'+
   (!rows.length?'<p class="note">No reported load shedding readings available for today.</p>':'')+'</div>');
