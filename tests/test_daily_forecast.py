@@ -204,6 +204,23 @@ class PublicationTests(unittest.TestCase):
             result = daily.prepare_forecasts([], dict(today_date='2026-10-23'), Path(directory))
             self.assertTrue(daily.valid_forecast(result['2026-10-23'], '2026-10-23'))
 
+    def test_pages_reuses_completed_backfill_without_training_missing_past_dates(self):
+        today, yesterday = '2026-10-25', '2026-10-24'
+        completed = ready(yesterday)
+        completed.update(publication_kind='retrospective', issued_at='2026-10-25T04:00:00+00:00')
+        with tempfile.TemporaryDirectory() as directory:
+            live, backfill = Path(directory) / 'live', Path(directory) / 'backfill'
+            daily.atomic_json(backfill / daily.VERSION / (yesterday + '.json'), completed)
+            for day in (today, '2026-10-26'):
+                daily.atomic_json(live / daily.VERSION / (day + '.json'), ready(day))
+            with patch.dict('os.environ', {}, clear=True), patch.object(daily, 'load_history') as history:
+                result = daily.prepare_forecasts([], {'today_date': today}, live,
+                                                 train_missed=False, backfill_cache=backfill)
+            history.assert_not_called()
+            self.assertEqual(result[yesterday], completed)
+            self.assertNotIn('2026-10-23', result)
+            self.assertTrue((live / daily.VERSION / (yesterday + '.json')).is_file())
+
     def test_pgcb_selection_requires_explicit_scenario_date_not_availability_header(self):
         report = dict(report_id='22', report_name='22 October', published_date='2026-10-22',
                       source_url='https://example.test/22.xlsx',

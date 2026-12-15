@@ -46,7 +46,8 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
         current_day['independent_forecast'] = dict(status='unavailable', reason='Missing operating date')
         return {}
     forecasts = timed("independent forecast preparation and backfill", prepare_forecasts,
-                      records, current_day, cache_dir)
+                      records, current_day, cache_dir, train_missed=False,
+                      backfill_cache=cache_dir.with_name('forecast-backfill'))
     current_day['independent_forecast'] = forecasts[today]
     # Expose previously issued curves with dated ERP actuals without changing
     # their immutable forecast files. The browser never borrows another day.
