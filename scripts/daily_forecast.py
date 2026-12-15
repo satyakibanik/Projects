@@ -308,14 +308,18 @@ def prepare_forecasts(listing, current_day, cache):
             captured = timestamp(current_day.get('fetched_at'))
             if target == tomorrow and captured and captured.date().isoformat() == day and captured.hour < 18:
                 continue
+            print(f'Forecast {target}: loading training workbooks', flush=True)
             records, failures = load_history(listing, cache, target)
             if not records:
                 raise ValueError('No published training history')
             from erp_history import load_erp_history
+            print(f'Forecast {target}: loading historical ERP demand and generation', flush=True)
             records, provenance = load_erp_history(records, min(r['operating_date'] for r in records), shift(target, 2), cache)
             if not records:
                 raise ValueError('No complete paired ERP demand/generation history')
+            print(f'Forecast {target}: loading historical weather', flush=True)
             weather = load_weather(shift(min(r['operating_date'] for r in records), 2), target, cache)
+            print(f'Forecast {target}: fitting models', flush=True)
             forecast = fit_forecast(records, weather, target, cache=cache)
             apply_adjustments(forecast, current_day, records, {
                 date:value for date,value in result.items() if valid_forecast(value,date)
