@@ -66,7 +66,8 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
     fields=('version','status','date','issued_at','target_basis','models','hourly','input_cutoff_date','max_actual_input_date','publication_kind')
     ready_history={day:value for day,value in history.items() if valid_forecast(value,day)}
     yesterday = (dt.date.fromisoformat(today)-dt.timedelta(days=1)).isoformat()
-    dates=sorted(set(history)|set(scenarios)|set(generation_demand)|{today, yesterday})[-35:]
+    baseline_date = (dt.date.fromisoformat(today)-dt.timedelta(days=2)).isoformat()
+    dates=sorted(set(history)|set(scenarios)|set(generation_demand)|{today, yesterday, baseline_date})[-35:]
     # Actuals are display data, not model inputs. Refresh yesterday even when
     # every forecast is cached, or model preparation failed before ERP loading.
     from erp_history import load_range
@@ -98,6 +99,13 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
     current_day['generation_side_demand_hourly'] = generation_demand.get(today, [])
     current_day['generation_side_demand_source'] = generation_demand_sources.get(today)
     current_day['forecast_actual_errors'] = actual_errors
+    from erp_history import complete, HOURS
+    baseline = actuals['demand'].get(baseline_date, [])
+    if complete(baseline, 'demand'):
+        by_hour = {row['time']: row['demand_mw'] for row in baseline}
+        current_day['intraday_demand_baseline'] = dict(
+            date=today, source_date=baseline_date,
+            rows=[dict(time=hour, demand_forecast_mw=by_hour[hour]) for hour in HOURS])
     current_day['forecast_history']={day:dict(forecast={k:ready_history[day].get(k) for k in fields} if day in ready_history else None,
         demand_hourly=actuals['demand'].get(day,[]),
         generation_hourly=[dict(time=r['time'],total_mw=r.get('generation_mw')) for r in actuals['generation'].get(day,[])],

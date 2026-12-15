@@ -197,8 +197,10 @@ def fit_forecast(records, weather, target_day, cache=None):
         raise ValueError('Forecast labels must be ERP substation demand and ERP generation')
     data = Dataset(records, weather['hourly'])
     training = data.training_days(target_day)
-    if len(training) < 35 or not data.eligible(target_day):
-        raise ValueError('At least 35 eligible days and every required published lag are needed')
+    missing = data.missing_lags(target_day)
+    if len(training) < 35 or missing:
+        detail = f'; missing or late ERP lag dates: {", ".join(missing)}' if missing else ''
+        raise ValueError(f'{len(training)} eligible training days (minimum 35){detail}')
     fit_started = utc_now()
     issue_date = dt.datetime.fromisoformat(fit_started).astimezone(dt.timezone(dt.timedelta(hours=6))).date().isoformat()
     if max(data.days[d]['published_date'] for d in training) > min(shift(target_day, 1), issue_date):
@@ -279,6 +281,8 @@ def prepare_forecasts(listing, current_day, cache, *, targets=None,
                       train_missed=True, backfill_cache=None):
     """Preserve issued curves and reconstruct missed post-study days explicitly."""
     day = current_day['today_date']
+    from forecast_adjustments import apply_adjustments, read_demand_snapshot, save_demand_snapshot, timestamp
+    capture_path = save_demand_snapshot(current_day, cache) if targets is None else None
     result = {}
     first = max(shift(CATALOG['window']['end'], -1), shift(day, 34))
     past = [(dt.date.fromisoformat(first) + dt.timedelta(days=n)).isoformat()
@@ -316,7 +320,6 @@ def prepare_forecasts(listing, current_day, cache, *, targets=None,
                     pass
             if target < day and not train_missed:
                 continue
-            from forecast_adjustments import apply_adjustments, timestamp
             captured = timestamp(current_day.get('fetched_at'))
             if target == tomorrow and captured and captured.date().isoformat() == day and captured.hour < 18:
                 continue
@@ -333,7 +336,8 @@ def prepare_forecasts(listing, current_day, cache, *, targets=None,
             weather = load_weather(shift(min(r['operating_date'] for r in records), 2), target, cache)
             print(f'Forecast {target}: fitting models', flush=True)
             forecast = fit_forecast(records, weather, target, cache=cache)
-            apply_adjustments(forecast, current_day, records, {
+            snapshot = read_demand_snapshot(capture_path) if target == tomorrow and capture_path else {}
+            apply_adjustments(forecast, snapshot or current_day, records, {
                 date:value for date,value in result.items() if valid_forecast(value,date)
             })
             forecast['history_failures'] = failures

@@ -78,6 +78,26 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn('adjusted_demand_mw',late['hourly'][0])
         self.assertIn('adjusted_generation_mw',late['hourly'][0])
 
+    def test_capture_survives_unavailable_forecast_and_rejects_stale_or_future_readings(self):
+        from forecast_adjustments import read_demand_snapshot
+        day = '2026-12-15'
+        current = dict(today_date=day, fetched_at=f'{day}T14:30:00+06:00',
+                       source_dates={'demand': day},
+                       demand_hourly=[dict(time=t, demand_mw=12000)
+                                      for t in ('12:00', '13:00', '14:00', '15:00')])
+        with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', {}, clear=True), \
+                patch.object(daily, 'load_history', return_value=([], [])):
+            cache = Path(directory)
+            result = daily.prepare_forecasts([], current, cache, train_missed=False)
+            self.assertEqual(result[day]['status'], 'unavailable')
+            path = cache / 'demand-captures' / f'{day}.json'
+            saved = read_demand_snapshot(path)
+            self.assertEqual([row['time'] for row in saved['demand_hourly']],
+                             ['12:00', '13:00', '14:00'])
+            daily.prepare_forecasts([], dict(current, source_dates={'demand': '2026-12-14'}),
+                                    cache, train_missed=False)
+            self.assertEqual(read_demand_snapshot(path), saved)
+
     def test_forecast_requires_complete_finite_correctly_dated_output(self):
         value = ready()
         self.assertTrue(daily.valid_forecast(value, '2026-10-23'))
@@ -130,7 +150,7 @@ class PublicationTests(unittest.TestCase):
             readings = [dict(time='00:00', demand_mw=100, supply_mw=100, shed_mw=0)]
             with patch.object(daily, 'prepare_forecasts', return_value={'2026-10-24': ready('2026-10-24')}), patch('erp_history.load_range', return_value=dict(days={'2026-10-23': readings})) as refresh:
                 build.attach_forecasts([], {}, current, Path(directory))
-            self.assertEqual(refresh.call_args_list[0].args[1:3], ('2026-10-23', '2026-10-23'))
+            self.assertEqual(refresh.call_args_list[0].args[1:3], ('2026-10-22', '2026-10-23'))
             yesterday = current['forecast_history']['2026-10-23']
             self.assertIsNone(yesterday['forecast'])
             self.assertEqual(yesterday['demand_hourly'], readings)
@@ -143,12 +163,15 @@ class PublicationTests(unittest.TestCase):
             rows = [dict(time=t, demand_mw=100+h, generation_mw=110+h)
                     for h,t in enumerate(daily.HOURS)]
             current = dict(today_date='2026-10-24')
-            with patch.object(daily, 'prepare_forecasts', return_value={'2026-10-24': ready('2026-10-24')}), patch('erp_history.load_range', return_value=dict(days={'2026-10-23': rows})) as refresh:
+            with patch.object(daily, 'prepare_forecasts', return_value={'2026-10-24': ready('2026-10-24')}), patch('erp_history.load_range', return_value=dict(days={'2026-10-22': rows, '2026-10-23': rows})) as refresh:
                 build.attach_forecasts([], {}, current, cache)
             self.assertEqual(refresh.call_count, 2)
             history = current['forecast_history']['2026-10-23']
             self.assertEqual(len(history['demand_hourly']), 24)
             self.assertEqual(len(history['generation_hourly']), 24)
+            self.assertEqual(current['intraday_demand_baseline']['source_date'], '2026-10-22')
+            self.assertEqual(current['intraday_demand_baseline']['rows'][0],
+                             {'time': '00:00', 'demand_forecast_mw': 100})
             self.assertEqual(history['forecast']['hourly'], previous['hourly'])
             self.assertEqual(json.loads((cache/daily.VERSION/'2026-10-23.json').read_text()), previous)
 
