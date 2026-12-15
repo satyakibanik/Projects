@@ -74,9 +74,10 @@ class PGCBTests(unittest.TestCase):
 
     def test_publication_refreshes_pgcb_after_model_preparation_without_using_it_in_fitting(self):
         events=[]
-        def prepare(*args):
+        def prepare(*args, **kwargs):
             events.append('fit')
             self.assertNotIn('pgcb_forecast',args[1])
+            self.assertFalse(kwargs['train_missed'])
             return {'2026-10-24':ready('2026-10-24')}
         def listing(*args):
             events.append('scenario refresh')

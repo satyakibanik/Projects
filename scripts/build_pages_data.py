@@ -45,7 +45,7 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
         current_day['pgcb_forecast'] = None
         current_day['independent_forecast'] = dict(status='unavailable', reason='Missing operating date')
         return {}
-    forecasts = timed("independent forecast preparation and backfill", prepare_forecasts,
+    forecasts = timed("live forecast preparation and historical forecast recovery", prepare_forecasts,
                       records, current_day, cache_dir, train_missed=False,
                       backfill_cache=cache_dir.with_name('forecast-backfill'))
     current_day['independent_forecast'] = forecasts[today]
