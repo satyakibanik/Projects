@@ -1,0 +1,98 @@
+name: Diagnose BEGD build
+on:
+  push:
+    branches: [codex/begd-build-timeout]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Restore historical report cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/historical-reports
+          key: begd-historical-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-historical-reports-
+      - name: Restore collected power-sector news
+        uses: actions/cache@v4
+        with:
+          path: .cache/grid-news
+          key: begd-grid-news-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-grid-news-v1-
+      - name: Restore validated BPDB costs
+        uses: actions/cache@v4
+        with:
+          path: .cache/bpdb-costs
+          key: begd-bpdb-costs-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-bpdb-costs-v2-
+      - name: Restore monthly Power Division system-loss data
+        uses: actions/cache@v4
+        with:
+          path: .cache/system-loss
+          key: begd-system-loss-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-system-loss-v1-
+      - name: Restore fuel report cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/fuel
+          key: begd-fuel-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-fuel-
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore frozen daily forecasts and their input cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/daily-forecasts
+          key: begd-erp-independent-top3-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-erp-independent-top3-v3-
+      - name: Restore completed forecast backfills
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/forecast-backfill
+          key: begd-forecast-backfill-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-forecast-backfill-v1-
+      - name: Install parser and independent forecasting dependencies
+        run: python -m pip install -r requirements-forecast.txt
+      - name: Check report parsing and publication safeguards
+        run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Verify Power Grid TLS certificate chain
+        run: bash scripts/verify_erp_tls.sh
+      - name: Restore ERP publication timing
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/publication-timing
+          key: begd-publication-timing-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: begd-publication-timing-v1-
+      - name: Observe ERP publication timing
+        run: >-
+          python scripts/publication_timing.py
+          --published-url https://satyakibanik.github.io/Projects/begd/publication-timing.json
+          --import-observations scripts/publication-timing-import.json
+      - name: Save ERP publication timing before building the site
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/publication-timing
+          key: begd-publication-timing-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify BPDB TLS certificate chain
+        continue-on-error: true
+        run: |
+          python scripts/verify_bpdb_tls.py --output /tmp/begd-bpdb-ca-bundle.pem
+          echo "BEGD_BPDB_CA_BUNDLE=/tmp/begd-bpdb-ca-bundle.pem" >> "$GITHUB_ENV"
+      - name: Build static site, ERP snapshot and frozen daily forecasts
+        env:
+          BEGD_PUBLISHED_FORECAST_BASE_URL: https://satyakibanik.github.io/Projects/begd/daily-forecasts
+        run: python scripts/build_pages_data.py

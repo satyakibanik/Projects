@@ -1,0 +1,71 @@
+name: Backfill BEGD forecasts
+on:
+  push:
+    branches: [codex/begd-build-timeout]
+    paths:
+      - .github/workflows/begd-forecast-backfill.yml
+  workflow_dispatch:
+    inputs:
+      dates:
+        description: "Comma-separated Bangladesh operating dates (YYYY-MM-DD). Blank trains the last three days."
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: begd-forecast-backfill-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BEGD_PUBLISHED_FORECAST_BASE_URL: https://satyakibanik.github.io/Projects/begd/daily-forecasts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-forecast.txt
+      - name: Restore forecast backfill cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/forecast-backfill
+          key: begd-forecast-backfill-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-forecast-backfill-v1-
+      - name: Restore existing forecast training inputs
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/daily-forecasts
+          key: begd-erp-independent-top3-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            begd-erp-independent-top3-v3-
+      - name: Seed missing backfill inputs from the live cache
+        run: |
+          mkdir -p .cache/forecast-backfill
+          if [ -d .cache/daily-forecasts ]; then
+            cp -an .cache/daily-forecasts/. .cache/forecast-backfill/
+          fi
+      - name: Verify Power Grid TLS certificate chain
+        run: bash scripts/verify_erp_tls.sh
+      - name: Train missed forecasts
+        id: train
+        timeout-minutes: 75
+        env:
+          BACKFILL_DATES: ${{ inputs.dates }}
+        run: timeout --kill-after=15s 70m python -u scripts/backfill_daily_forecasts.py --dates "$BACKFILL_DATES"
+      - name: Save completed forecasts and training progress
+        if: ${{ !cancelled() && (steps.train.outcome == 'success' || steps.train.outcome == 'failure') }}
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/forecast-backfill
+          key: begd-forecast-backfill-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload forecast files
+        if: ${{ !cancelled() && (steps.train.outcome == 'success' || steps.train.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: begd-backfill-forecasts
+          path: .cache/forecast-backfill/erp-independent-top3-v3/*.json
+          include-hidden-files: true
+          if-no-files-found: warn

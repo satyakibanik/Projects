@@ -2,6 +2,7 @@
 """Build the GitHub Pages site and an hourly static ERP data bundle."""
 import argparse
 import datetime as dt
+import faulthandler
 import hashlib
 import json
 import math
@@ -27,6 +28,15 @@ from operational_events import build_event_log, event_cache_current
 from entity_history import write_entity_history
 
 
+def timed(label, operation, *args, **kwargs):
+    started = time.monotonic()
+    print(f"Build: starting {label}", flush=True)
+    try:
+        return operation(*args, **kwargs)
+    finally:
+        print(f"Build: exited {label} after {time.monotonic() - started:.1f}s", flush=True)
+
+
 def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgcb=False):
     """Keep realtime forecasts independent of the report selected in the browser."""
     from daily_forecast import prepare_forecasts
@@ -35,7 +45,9 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
         current_day['pgcb_forecast'] = None
         current_day['independent_forecast'] = dict(status='unavailable', reason='Missing operating date')
         return {}
-    forecasts = prepare_forecasts(records, current_day, cache_dir)
+    forecasts = timed("live forecast preparation and historical forecast recovery", prepare_forecasts,
+                      records, current_day, cache_dir, train_missed=False,
+                      backfill_cache=cache_dir.with_name('forecast-backfill'))
     current_day['independent_forecast'] = forecasts[today]
     # Expose previously issued curves with dated ERP actuals without changing
     # their immutable forecast files. The browser never borrows another day.
@@ -48,7 +60,8 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
         except (OSError,ValueError,TypeError):
             pass
     from pgcb_forecast import collect_comparisons
-    scenarios, generation_demand, generation_demand_sources = collect_comparisons(reports_by_id, today, refresh_pgcb)
+    scenarios, generation_demand, generation_demand_sources = timed(
+        "Power Grid forecast comparison", collect_comparisons, reports_by_id, today, refresh_pgcb)
     current_day['pgcb_forecast'] = scenarios.get(today)
     fields=('version','status','date','issued_at','target_basis','models','hourly','input_cutoff_date','max_actual_input_date','publication_kind')
     ready_history={day:value for day,value in history.items() if valid_forecast(value,day)}
@@ -62,7 +75,8 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
     end = (dt.date.fromisoformat(today)-dt.timedelta(days=1)).isoformat()
     for kind in ('demand','generation'):
         try:
-            manifest = load_range(kind, start, end, cache_dir) if start <= end else {}
+            manifest = timed(f"forecast {kind} actuals {start} to {end}", load_range,
+                             kind, start, end, cache_dir) if start <= end else {}
             actuals[kind] = manifest.get('days', {})
             actual_errors[kind] = manifest.get('failures', {})
         except Exception as error:
@@ -74,7 +88,8 @@ def attach_forecasts(records, reports_by_id, current_day, cache_dir, refresh_pgc
     # demand is live. Never substitute one measurement basis for the other.
     if refresh_pgcb and today in scenarios:
         try:
-            manifest = load_range('generation_demand', today, today, cache_dir)
+            manifest = timed(f"generation-side demand {today}", load_range,
+                             'generation_demand', today, today, cache_dir)
             generation_demand[today] = manifest.get('days', {}).get(today, [])
             generation_demand_sources[today] = dict(basis='ERP generation side', source_url=manifest.get('source'))
             actual_errors['generation_demand'] = manifest.get('failures', {})
@@ -263,14 +278,15 @@ def write_data_bundle(output_dir):
 
     highest = None
     try:
-        highest = server.get_highest_generation_day()
+        highest = timed("ERP maximum generation lookup", server.get_highest_generation_day,
+                        listing=records, parsed_reports=reports_by_id)
         recent_reports_by_id[highest["report_id"]] = highest
         by_date[highest["date"]] = ((0, -int(highest["report_id"])), highest["report_id"])
     except Exception as error:
         print(f"Highest-generation comparison unavailable: {type(error).__name__}: {error}")
 
     try:
-        current_day = server.get_current_day()
+        current_day = timed("live ERP readings", server.get_current_day)
     except Exception as error:
         print(f"Current-day readings unavailable: {type(error).__name__}: {error}")
         current_day = {"updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -281,7 +297,8 @@ def write_data_bundle(output_dir):
 
     forecasts = attach_forecasts(records, reports_by_id, current_day, ROOT / '.cache' / 'daily-forecasts', refresh_pgcb=True)
     from erp_history import attach_realtime_history
-    attach_realtime_history(current_day, ROOT / '.cache' / 'daily-forecasts')
+    timed("recent ERP readings history", attach_realtime_history,
+          current_day, ROOT / '.cache' / 'daily-forecasts')
     built_at = dt.datetime.now(dt.timezone.utc).isoformat()
     bundle = {
         "generated_at": built_at,
@@ -319,7 +336,7 @@ def write_data_bundle(output_dir):
                    separators=(",", ":")), encoding="utf-8")
     # BPDB costs are independent from the Power Grid workbook archive.
     from bpdb_costs import collect
-    costs = collect(ROOT / ".cache" / "bpdb-costs")
+    costs = timed("BPDB costs", collect, ROOT / ".cache" / "bpdb-costs")
     (output_dir / "costs-data.json").write_text(json.dumps(costs, allow_nan=False, separators=(",", ":")))
     archive_dir = output_dir / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -398,5 +415,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    faulthandler.dump_traceback_later(120, repeat=True)
+    try:
+        main()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 

@@ -275,7 +275,8 @@ def fit_forecast(records, weather, target_day, cache=None):
     return result
 
 
-def prepare_forecasts(listing, current_day, cache):
+def prepare_forecasts(listing, current_day, cache, *, targets=None,
+                      train_missed=True, backfill_cache=None):
     """Preserve issued curves and reconstruct missed post-study days explicitly."""
     day = current_day['today_date']
     result = {}
@@ -283,7 +284,7 @@ def prepare_forecasts(listing, current_day, cache):
     past = [(dt.date.fromisoformat(first) + dt.timedelta(days=n)).isoformat()
             for n in range(max(0, (dt.date.fromisoformat(day)-dt.date.fromisoformat(first)).days))]
     tomorrow = shift(day, -1)
-    for target in (day, *past, tomorrow):
+    for target in (day, *past, tomorrow) if targets is None else targets:
         path = cache / VERSION / (target + '.json')
         try:
             if path.exists():
@@ -304,18 +305,33 @@ def prepare_forecasts(listing, current_day, cache):
                         continue
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
+            if target < day and backfill_cache is not None:
+                try:
+                    saved = json.loads((backfill_cache / VERSION / path.name).read_text())
+                    if valid_forecast(saved, target) and saved.get('publication_kind') == 'retrospective':
+                        atomic_json(path, saved)
+                        result[target] = saved
+                        continue
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            if target < day and not train_missed:
+                continue
             from forecast_adjustments import apply_adjustments, timestamp
             captured = timestamp(current_day.get('fetched_at'))
             if target == tomorrow and captured and captured.date().isoformat() == day and captured.hour < 18:
                 continue
+            print(f'Forecast {target}: loading training workbooks', flush=True)
             records, failures = load_history(listing, cache, target)
             if not records:
                 raise ValueError('No published training history')
             from erp_history import load_erp_history
+            print(f'Forecast {target}: loading historical ERP demand and generation', flush=True)
             records, provenance = load_erp_history(records, min(r['operating_date'] for r in records), shift(target, 2), cache)
             if not records:
                 raise ValueError('No complete paired ERP demand/generation history')
+            print(f'Forecast {target}: loading historical weather', flush=True)
             weather = load_weather(shift(min(r['operating_date'] for r in records), 2), target, cache)
+            print(f'Forecast {target}: fitting models', flush=True)
             forecast = fit_forecast(records, weather, target, cache=cache)
             apply_adjustments(forecast, current_day, records, {
                 date:value for date,value in result.items() if valid_forecast(value,date)

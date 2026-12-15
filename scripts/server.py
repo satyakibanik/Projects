@@ -672,7 +672,7 @@ def get_historical_report_for_date(target_date):
     raise LookupError("No archived report was found for that operating date")
 
 
-def get_highest_generation_day():
+def get_highest_generation_day(*, listing=None, parsed_reports=None):
     global maximum_generation_cache, maximum_generation_cache_time
     with cache_lock:
         cached = maximum_generation_cache
@@ -714,7 +714,7 @@ def get_highest_generation_day():
         report["maximum_generation"] = reference
         return report
 
-    reports = [item for item in list_reports()
+    reports = [item for item in (list_reports() if listing is None else listing)
                if item["published_date"] >= MIN_SUPPORTED_PUBLISHED_DATE]
     candidates = [item for item in reports
                   if abs((datetime.date.fromisoformat(item["published_date"])
@@ -726,13 +726,18 @@ def get_highest_generation_day():
     ))
     for candidate in candidates:
         try:
-            report = dict(get_report(candidate["id"]))
+            if parsed_reports is None:
+                report = dict(get_report(candidate["id"]))
+            else:
+                report = dict(parsed_reports[candidate["id"]])
         except Exception:
             continue
         if report["date"] == target_date.isoformat():
             report["comparison_source"] = "highest-generation"
             report["maximum_generation"] = reference
             return report
+    if parsed_reports is not None:
+        raise LookupError("No parsed report is available for the highest-generation day")
     try:
         report = get_historical_report_for_date(target_date)
     except LookupError:
